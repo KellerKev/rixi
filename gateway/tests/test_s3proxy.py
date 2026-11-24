@@ -255,6 +255,43 @@ def test_a_box_key_dies_with_its_box(env):
     assert env.store.get_s3_key(k.access_key).revoked_at is not None
 
 
+def test_a_data_key_works_until_it_expires_and_is_not_counted_or_listed(env):
+    s3 = client(env, *key_for(env, A))
+    s3.create_bucket(Bucket="datakeys")
+    s3.put_object(Bucket="datakeys", Key="sales/2026.parquet", Body=b"rows")
+    k, secret = env.storage.create_key(A, "app sales", ["datakeys"], False, ttl=3600,
+                                       subject="person:42 app:sales")
+    assert k.expires_at == pytest.approx(env.now[0] + 3600) and k.subject == "person:42 app:sales"
+    assert k.access_key not in [x.access_key for x in env.storage.list_keys(A)]
+    data = client(env, k.access_key, secret)
+    assert data.get_object(Bucket="datakeys", Key="sales/2026.parquet")["Body"].read() == b"rows"
+    with pytest.raises(ClientError) as e:
+        data.put_object(Bucket="datakeys", Key="x", Body=b"no")
+    assert code(e) == "AccessDenied"
+    env.store.update_s3_key(k.access_key, expires_at=time.time() - 1)
+    with pytest.raises(ClientError) as e:
+        data.get_object(Bucket="datakeys", Key="sales/2026.parquet")
+    assert code(e) == "ExpiredToken"
+    # removed a day after it stopped working
+    saved = env.now[0]
+    env.now[0] = time.time() + 2 * 86400
+    try:
+        assert env.storage.purge_data_keys() >= 1
+    finally:
+        env.now[0] = saved
+    assert env.store.get_s3_key(k.access_key) is None
+
+
+def test_data_keys_check_their_ttl_and_subject(env):
+    for bad in (0, 59, 12 * 3600 + 1, 1.5, "60", True):
+        with pytest.raises(Denied):
+            env.storage.create_key(A, "x", None, False, ttl=bad)
+    with pytest.raises(Denied):
+        env.storage.create_key(A, "x", None, False, ttl=60, subject="<script>")
+    with pytest.raises(Denied):
+        env.storage.create_key(A, "x", None, False, subject="person:1")    # no ttl
+
+
 def _until(cond, timeout=5.0):
     deadline = time.time() + timeout
     while not cond():

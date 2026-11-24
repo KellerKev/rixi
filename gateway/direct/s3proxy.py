@@ -464,6 +464,9 @@ class Proxy:
                           "The access key you provided does not exist in our records.")
         if key.box_id and not await self._box_live(key.box_id):
             raise S3Error(403, "InvalidAccessKeyId", "This key belonged to a box that has ended.")
+        if key.expires_at is not None and self.clock() >= key.expires_at:
+            # a data key: the app or job asks for a new one (they last an hour or so)
+            raise S3Error(400, "ExpiredToken", "The provided token has expired.")
         signing_key = sigv4.verify(signed, secret, method, raw_path, headers, now=self.clock(),
                                    v2_resource=raw_path if prefix_raw else
                                    f"/{bucket_name}{raw_path}")

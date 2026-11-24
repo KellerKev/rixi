@@ -229,6 +229,10 @@ class S3Key:
     created_at: float = 0.0
     revoked_at: Optional[float] = None
     last_used_at: Optional[float] = None
+    # A data key: short-lived (it stops working at `expires_at`), issued for someone in
+    # particular (`subject`, for the access log and the audit), not counted in the key limit.
+    expires_at: Optional[float] = None
+    subject: Optional[str] = None
 
     def bucket_ids(self) -> Optional[List[str]]:
         return json.loads(self.buckets) if self.buckets else None
@@ -238,6 +242,7 @@ class S3Key:
                 "name": self.name, "buckets": self.bucket_ids(), "write": bool(self.write),
                 "box_id": self.box_id, "created_at": self.created_at,
                 "revoked_at": self.revoked_at, "last_used_at": self.last_used_at,
+                "expires_at": self.expires_at, "subject": self.subject,
                 "active": self.revoked_at is None}
 
 
@@ -281,7 +286,7 @@ _BDOUBLE = {"created_at", "deleted_at", "eur_per_gb_hour", "eur_per_gb_hour_onez
 _BINT = {"expire_days", "objects", "requests", "purge", "public_read", "public_blocked"}
 _BTEXT = {"cors"}
 _KFIELDS = [f.name for f in fields(S3Key)]
-_KDOUBLE = {"created_at", "revoked_at", "last_used_at"}
+_KDOUBLE = {"created_at", "revoked_at", "last_used_at", "expires_at"}
 _SHFIELDS = [f.name for f in fields(Share)]
 _BOFIELDS = [f.name for f in fields(BoxObject)]
 
@@ -401,9 +406,16 @@ class Store:
                     "TEXT" if name in _BTEXT else
                     "VARCHAR(512)" if name == "error" else "VARCHAR(255)")
 
+        def key_kind(name):
+            return ("DOUBLE PRECISION" if name in _KDOUBLE else
+                    "INTEGER DEFAULT 0" if name == "write" else
+                    "TEXT" if name in ("secret_enc", "buckets") else "VARCHAR(255)")
+
         for table, names, kind in (("rixi_box", [_col(n) for n in _FIELDS], box_kind),
                                    ("rixi_bucket", [n for n in _BFIELDS if n != "id"],
-                                    bucket_kind)):
+                                    bucket_kind),
+                                   ("rixi_s3_key", [n for n in _KFIELDS if n != "access_key"],
+                                    key_kind)):
             have = self._db_columns(table)
             if not have:
                 continue                # table was just created with every column
@@ -615,6 +627,20 @@ class Store:
         rows = self.db(q).select(orderby=t.created_at)
         self.db.commit()
         return [S3Key(**{n: r[n] for n in _KFIELDS}) for r in rows]
+
+    def delete_data_keys(self, before: float) -> int:
+        """Remove data keys that expired before `before`; returns how many."""
+        t = self.db.rixi_s3_key
+        n = self.db((t.expires_at != None) & (t.expires_at < before)).delete()  # noqa: E711
+        self.db.commit()
+        return n
+
+    def count_live_data_keys(self, tenant: str, now: float) -> int:
+        t = self.db.rixi_s3_key
+        n = self.db((t.tenant == tenant) & (t.expires_at > now) &
+                    (t.revoked_at == None)).count()  # noqa: E711
+        self.db.commit()
+        return n
 
     def update_s3_key(self, access_key: str, **changes) -> None:
         bad = set(changes) - set(_KFIELDS)

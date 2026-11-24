@@ -40,6 +40,12 @@ _KEYNAME = re.compile(r"^[\w .@:/-]{1,64}$")
 # The key a tenant's browser console signs with. Customers never see it or its secret; "#" is
 # outside _KEYNAME, so no key a customer makes can carry this name.
 CONSOLE_KEY = "#console"
+# Data keys: short-lived keys an app, notebook or job gets for someone (POST /api/s3-keys with
+# `ttl`). They do not count toward max_s3_keys; this many may be live per tenant at once.
+DATA_KEY_TTL = (60, 12 * 3600)
+DATA_KEYS_LIVE = 500
+DATA_KEY_KEEP_S = 86400              # an expired data key is removed a day after it stopped
+_SUBJECT = re.compile(r"^[\w .@:/#=+,-]{1,128}$")
 CONSOLE_EXPIRES = 15 * 60
 MAX_DELETE = 10000
 # Share links: at most a week (as long as a presigned URL may live), and each opening gets a
@@ -356,32 +362,52 @@ class StorageService:
 
     # -- keys -------------------------------------------------------------
     def _new_key(self, tenant: str, sub: str, name: str, bucket_ids: Optional[List[str]],
-                 write: bool, box_id: Optional[str] = None) -> Tuple[S3Key, str]:
+                 write: bool, box_id: Optional[str] = None, expires_at: Optional[float] = None,
+                 subject: Optional[str] = None) -> Tuple[S3Key, str]:
         access = "RX" + base64.b32encode(secrets.token_bytes(12)).decode()[:18]
         secret = secrets.token_urlsafe(30)
         k = S3Key(access_key=access, tenant=tenant, owner=sub, name=name,
                   secret_enc=self.fernet.encrypt(secret.encode()).decode(),
                   buckets=json.dumps(bucket_ids) if bucket_ids is not None else None,
-                  write=1 if write else 0, box_id=box_id, created_at=self.clock())
+                  write=1 if write else 0, box_id=box_id, created_at=self.clock(),
+                  expires_at=expires_at, subject=subject)
         self.store.insert_s3_key(k)
         self.audit("s3key.created", tenant=tenant, sub=sub, access_key=access, box=box_id,
-                   write=bool(write), buckets=bucket_ids)
+                   write=bool(write), buckets=bucket_ids, expires_at=expires_at, subject=subject)
         return k, secret
 
     def create_key(self, caller: Caller, name: str, buckets: Optional[List[str]] = None,
-                   write: bool = True) -> Tuple[S3Key, str]:
+                   write: bool = True, ttl=None, subject: Optional[str] = None
+                   ) -> Tuple[S3Key, str]:
         """A key for the tenant's buckets (or only `buckets`, by name or id). The secret is
-        returned here once."""
+        returned here once. With `ttl` (seconds) it is a data key: it stops working after that
+        long, names who it was issued for (`subject`) and does not count toward the limit."""
         tenant = self._tenant(caller)
         if not isinstance(name, str) or not _KEYNAME.match(name):
             raise Denied("name: 1-64 letters, digits, spaces and . @ : / -", 400)
         if buckets is not None and (not isinstance(buckets, list) or not buckets):
             raise Denied("buckets must be a non-empty list of bucket names (or omitted for all)",
                          400)
+        if subject is not None and (not isinstance(subject, str) or not _SUBJECT.match(subject)):
+            raise Denied("subject: 1-128 letters, digits, spaces and . @ : / # = + , -", 400)
+        if ttl is not None:
+            lo, hi = DATA_KEY_TTL
+            if isinstance(ttl, bool) or not isinstance(ttl, int) or not lo <= ttl <= hi:
+                raise Denied(f"ttl: whole seconds from {lo} to {hi}", 400)
+        elif subject is not None:
+            raise Denied("subject is only for data keys (with ttl)", 400)
         ids = self._resolve(tenant, buckets) if buckets is not None else None
+        if ttl is not None:
+            now = self.clock()
+            with self._tenant_lock(tenant):
+                if self.store.count_live_data_keys(tenant, now) >= DATA_KEYS_LIVE:
+                    raise Denied(f"too many live data keys ({DATA_KEYS_LIVE}); "
+                                 "reuse one until it expires", 429)
+                return self._new_key(tenant, caller.sub, name, ids, bool(write),
+                                     expires_at=now + ttl, subject=subject)
         with self._tenant_lock(tenant):
             mine = [k for k in self.store.list_s3_keys(tenant) if not k.box_id and
-                    k.name != CONSOLE_KEY]
+                    k.name != CONSOLE_KEY and k.expires_at is None]
             if len(mine) >= self.cfg.limits.max_s3_keys:
                 raise Denied(f"S3 key limit reached ({self.cfg.limits.max_s3_keys})", 429)
             return self._new_key(tenant, caller.sub, name, ids, bool(write))
@@ -393,8 +419,9 @@ class StorageService:
         return self._new_key(tenant, sub, f"box {box_id}", ids, write, box_id=box_id)
 
     def list_keys(self, caller: Caller) -> List[S3Key]:
+        # data keys come and go by the hour: they are in the audit, not in this list
         return [k for k in self.store.list_s3_keys(None if caller.admin else caller.tenant or "\0")
-                if k.name != CONSOLE_KEY]
+                if k.name != CONSOLE_KEY and k.expires_at is None]
 
     def revoke_key(self, caller: Caller, access_key: str) -> S3Key:
         k = self.store.get_s3_key(access_key)
@@ -733,6 +760,12 @@ class StorageService:
                         "size_gb": round((b.bytes_std + b.bytes_onezone) / 1e9, 6)})
         return out
 
+    def purge_data_keys(self) -> int:
+        n = self.store.delete_data_keys(self.clock() - DATA_KEY_KEEP_S)
+        if n:
+            log.info("removed %d expired data keys", n)
+        return n
+
     def start(self, stop_event: threading.Event) -> None:
         def loop():
             while not stop_event.wait(min(300.0, self.st.scan_interval)):
@@ -740,6 +773,10 @@ class StorageService:
                     self.scan_once()
                 except Exception:
                     log.exception("storage scan failed")
+                try:
+                    self.purge_data_keys()
+                except Exception:
+                    log.exception("removing expired data keys failed")
         threading.Thread(target=loop, daemon=True, name="rixi-s3-scan").start()
 
     def stop(self) -> None:

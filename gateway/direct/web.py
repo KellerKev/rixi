@@ -21,7 +21,8 @@
     GET    /s/<token>                     public: opens a share link (a short-lived download)
     GET    /api/storage/boxes             boxes that wrote objects with their own key
     GET    /api/boxes/<id>/objects?before=   what that box wrote, newest first
-    POST   /api/s3-keys · GET · DELETE /api/s3-keys/<access key>     S3 keys (secret shown once)
+    POST   /api/s3-keys · GET · DELETE /api/s3-keys/<access key>     S3 keys (secret shown once;
+           {ttl, subject} makes a short-lived data key, not listed, not counted in the limit)
     POST   /api/tenants/<tenant>/stop     admin: release every box of a tenant
     POST   /gw/heartbeat                  box → gateway; authenticated by the box's own secret
     GET    /healthz
@@ -435,9 +436,10 @@ def build_app(svc: DirectService, verifier: JwtVerifier) -> DefaultApp:
         write = body.get("write", True)
         if not isinstance(write, bool):
             raise json_error(400, "write must be true or false")
+        ttl, subject = body.get("ttl"), body.get("subject")
         st = _storage()
         k, secret = await _call(st.create_key, ctx.caller, _str(body, "name", required=True),
-                                bks, write)
+                                bks, write, ttl, subject)
         ombott_ng.response.status = 201
         # The secret is shown here once; the gateway keeps it only encrypted, for checking.
         return {**k.public(), "secret_key": secret, "endpoint_url": st.st.endpoint_url,
