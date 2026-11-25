@@ -79,8 +79,8 @@ The key only launches, tokens and shuts down boxes; the box itself is reached di
 with a token for that box alone. Everything below works the same on it. Requires rixi 0.4.0+.
 
 **Models from inside the box — your call.** `--model-access governed` routes the box's model
-calls through eutonomous and the malgra policy engine (policy, PII rules, signed audit) with a
-token that only works for that box; your eutonomous key never enters it. `--model-access direct
+calls through Eutonomous and the Malgra policy engine (policy, PII rules, signed audit) with a
+token that only works for that box; your Eutonomous key never enters it. `--model-access direct
 --model-url https://…/v1 --model-key …` puts nothing in between: the box calls your own endpoint
 with your own key. Either way `OPENAI_BASE_URL` / `OPENAI_API_KEY` are set for every command.
 Requires rixi 0.6.0+.
@@ -441,7 +441,7 @@ default; when enabled it uses signed forwarding proofs (shared-secret HMAC or pe
 with algorithm pinning), forward-secret P-256 ECDH session keys, AES-256-GCM session encryption
 bound to the session id, and RS256 client-token verification. The crypto is self-contained in
 [`agent/smcp_federation.py`](agent/smcp_federation.py) and verified byte-for-byte against the shared
-cross-language conformance vectors (the same file malgra's Rust implementation checks against).
+cross-language conformance vectors (the same file Malgra's Rust implementation checks against).
 
 ## Quickstart
 
