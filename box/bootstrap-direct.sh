@@ -165,6 +165,10 @@ mkdir -p /var/lib/caddy
   echo "  }"
   echo "  forward_auth 127.0.0.1:9000 {"
   echo "    uri /preview/auth"
+  # The check itself must be a plain request: with a WebSocket's Upgrade headers the server
+  # takes it for a WebSocket on an HTTP route and answers 403, so notebook kernels never connect.
+  echo "    header_up -Upgrade"
+  echo "    header_up -Connection"
   echo "    header_up X-Rixi-Host {host}"
   echo "    header_up X-Rixi-Preview-Gate $RIXI_PREVIEW_GATE"
   echo "  }"

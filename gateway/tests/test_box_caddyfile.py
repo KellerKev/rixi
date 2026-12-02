@@ -68,6 +68,9 @@ def test_previews_get_certificates_on_demand_and_every_request_is_checked(tmp_pa
     site = conf.split("*.b-abc.run.example.com {")[1].split("\nb-abc.run.example.com {")[0]
     assert "on_demand" in site
     assert "forward_auth 127.0.0.1:9000" in site and f"X-Rixi-Preview-Gate {GATE}" in site
+    # a WebSocket (a notebook's kernel) passes the check: its upgrade headers are not sent to it
+    auth = site.split("forward_auth 127.0.0.1:9000 {")[1].split("}")[0]
+    assert "header_up -Upgrade" in auth and "header_up -Connection" in auth
     # b-abc.run.example.com has 4 labels, so <port>.b-abc… has the port at label 4
     assert "reverse_proxy 127.0.0.1:{http.request.host.labels.4}" in site
     main = conf.split("\nb-abc.run.example.com {")[1]
