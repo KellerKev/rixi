@@ -99,13 +99,19 @@ class DirectService:
             raise ValueError(f"templates use providers with no configuration: {sorted(missing)}")
 
     # -- helpers ----------------------------------------------------------
+    def ip_rate(self, t: Template) -> float:
+        """The box's own public IPv4, where the provider bills one for as long as the box exists."""
+        p = self.providers.get(t.provider)
+        return self.cfg.public_ip_eur_per_hour if getattr(p, "holds_public_ip", False) else 0.0
+
     def rate(self, t: Template) -> float:
+        """What a running box costs an hour: the machine, plus its public IPv4 where billed."""
         if t.eur_per_hour is not None:
-            return t.eur_per_hour
+            return round(t.eur_per_hour + self.ip_rate(t), 6)
         rate = offerings.price_per_hour(t.provider, t.instance_type)
         if rate is None:
             raise Denied(f"no price known for {t.provider}/{t.instance_type}", 503)
-        return rate
+        return round(rate + self.ip_rate(t), 6)
 
     def _visible(self, caller: Caller, box: Optional[Box]) -> Box:
         # Someone else's box is reported as missing, not forbidden: ids must not be probeable.
@@ -338,7 +344,9 @@ class DirectService:
                           policy=None if net.is_default else json.dumps(net.to_dict()),
                           volumes=json.dumps([v.id for v in vols]) if vols else None,
                           on_idle=on_idle, unprivileged=1 if unprivileged else 0,
-                          stopped_eur_per_hour=round(disk_gb * self.cfg.volume_eur_per_gb_hour, 6))
+                          # stopped: no machine, but its disk and its IPv4 are still billed
+                          stopped_eur_per_hour=round(disk_gb * self.cfg.volume_eur_per_gb_hour
+                                                     + self.ip_rate(t), 6))
                 try:
                     user_data = cloudinit.render(
                         self.cfg, box_id=box_id, tenant=tenant, hostname=box.hostname,

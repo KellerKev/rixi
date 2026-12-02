@@ -159,6 +159,9 @@ class DirectConfig:
     # Storage: persistent volumes, and the disk of a stopped box, are billed per GB-hour.
     volume_eur_per_gb_hour: float = 0.00013   # Scaleway SBS 5K IOPS, fr-par (catalog, 2026-11)
     root_disk_gb: int = 20                     # a template's disk when it does not set one
+    # A provider that gives each box its own public IPv4 bills it for the box's whole life,
+    # running or stopped (Scaleway flexible IPv4, catalog 2026-12): part of both rates.
+    public_ip_eur_per_hour: float = 0.004
     limits: Limits = field(default_factory=Limits)
     providers: Dict[str, dict] = field(default_factory=dict)
     dns: dict = field(default_factory=dict)
@@ -357,6 +360,7 @@ def parse(data: dict) -> DirectConfig:
         reconcile_interval=_duration(d.get("reconcile_interval", "5m")),
         volume_eur_per_gb_hour=float(d.get("volume_eur_per_gb_hour", 0.00013)),
         root_disk_gb=int(d.get("root_disk_gb", 20)),
+        public_ip_eur_per_hour=float(d.get("public_ip_eur_per_hour", 0.004)),
         limits=limits, providers=dict(d.get("providers") or {}), dns=dict(d.get("dns") or {}),
         templates=templates, storage=_storage(dict(d.get("storage") or {}), allowed))
 

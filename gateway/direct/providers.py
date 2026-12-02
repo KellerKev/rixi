@@ -72,6 +72,7 @@ class DummyProvider:
     """In-memory provider for tests and local runs. Mirrors the tag semantics of a real cloud."""
 
     name = "dummy"
+    holds_public_ip = False
     supports_firewall = True
 
     def __init__(self, fail_create: bool = False, out_of_stock=()):
@@ -161,6 +162,7 @@ class ScalewayProvider:
     """
 
     name = "scaleway"
+    holds_public_ip = True       # every box gets a flexible IPv4 of its own (create), billed while it exists
     supports_firewall = True
     API = "https://api.scaleway.com"
     SG_NAME = "rixi-direct"

@@ -918,6 +918,7 @@ def test_stop_and_start_keep_the_box_and_bill_compute_only_while_it_runs():
     assert row["stopped_minutes"] == pytest.approx(180.0)
     assert row["stopped_eur_per_hour"] > 0
     cur = svc.store.get(box.id)
+    assert svc.ip_rate(svc.cfg.templates[cur.template]) == 0.0    # the dummy provider holds no IP
     assert cur.expires_at == pytest.approx(cur.created_at + 3600 + 3 * 3600)
 
 
@@ -1300,3 +1301,21 @@ def test_api_takes_unprivileged(gw=None):
     assert tc.post("/api/boxes", json={"template": "cpu", "unprivileged": "yes"},
                    headers=h("alice", "t-a")).status_code == 400
     _settle(svc)
+
+
+def test_a_provider_that_holds_a_public_ip_bills_it_running_and_stopped():
+    # Scaleway gives every box a flexible IPv4 that costs money until the box is released: it is
+    # in the running rate and in the stopped rate (with the disk), so it reaches the customer.
+    provider = DummyProvider()
+    provider.holds_public_ip = True
+    svc = _svc(provider=provider)
+    ip = svc.cfg.public_ip_eur_per_hour
+    assert ip > 0
+    t = svc.cfg.templates["cpu"]
+    plain = _svc()
+    assert svc.rate(t) == pytest.approx(plain.rate(t) + ip)
+    box = svc.claim(A, "cpu")
+    disk = (t.root_volume_gb or svc.cfg.root_disk_gb) * svc.cfg.volume_eur_per_gb_hour
+    stored = svc.store.get(box.id)
+    assert stored.stopped_eur_per_hour == pytest.approx(disk + ip)
+    assert stored.eur_per_hour == pytest.approx(plain.rate(t) + ip)
