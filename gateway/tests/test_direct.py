@@ -1319,3 +1319,20 @@ def test_a_provider_that_holds_a_public_ip_bills_it_running_and_stopped():
     stored = svc.store.get(box.id)
     assert stored.stopped_eur_per_hour == pytest.approx(disk + ip)
     assert stored.eur_per_hour == pytest.approx(plain.rate(t) + ip)
+
+
+def test_framework_errors_are_json_without_internals():
+    """An unknown path is a 404 and a wrong method a 405 (not "Critical error" 500), and an
+    unhandled exception in a route answers 500 with no exception or traceback in the body,
+    even to a JSON client."""
+    tc, svc, h = _api()
+    for path in ("/", "/nonexistent"):
+        r = tc.get(path)
+        assert r.status_code == 404 and r.json() == {"detail": "not found"}
+    r = tc.delete("/healthz")
+    assert r.status_code == 405 and r.json() == {"detail": "method not allowed"}
+    assert "GET" in r.headers.get("allow", "")
+    svc.list = lambda *a, **k: 1 / 0
+    r = tc.get("/api/boxes", headers={**h("u1", tenant="t1"), "Accept": "application/json"})
+    assert r.status_code == 500
+    assert "ZeroDivision" not in r.text and "Traceback" not in r.text and "division" not in r.text

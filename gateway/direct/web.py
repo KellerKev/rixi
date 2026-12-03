@@ -57,6 +57,25 @@ def json_error(status: int, detail: str) -> ombott_ng.HTTPResponse:
                                   headers={"Content-Type": "application/json"})
 
 
+def _error_body(err: ombott_ng.HTTPError) -> str:
+    """Every error ombott raises itself (unknown path, wrong method) answered as
+    `{"detail": ...}` JSON, like `json_error`. Replaces ombott's
+    default handler, which renders an HTML template its package does not ship (every such
+    error became "Critical error" with status 500) and, on a JSON request, puts the
+    exception and traceback in the body."""
+    code = err.status_code
+    ombott_ng.response.headers["Content-Type"] = "application/json"
+    if code >= 500:
+        detail = "internal server error"
+    elif code == 404:
+        detail = "not found"
+    elif code == 405:
+        detail = "method not allowed"
+    else:
+        detail = err.body if isinstance(err.body, str) and err.body else "request refused"
+    return json.dumps({"detail": detail})
+
+
 def _page(status: int, message: str) -> ombott_ng.HTTPResponse:
     """A plain page for people who open a share link that no longer works."""
     body = ("<!doctype html><meta charset=utf-8><meta name=viewport "
@@ -152,6 +171,7 @@ def build_app(svc: DirectService, verifier: JwtVerifier) -> DefaultApp:
     ctxd = Context()
     app = DefaultApp(ctxd, name=__package__, isolated=True)
     app.default_config["render_map"][list] = jsonfy
+    app.ombott.default_error_handler = _error_body
 
     @app.route("/healthz")
     def healthz(ctx):
