@@ -271,14 +271,19 @@ class SMCPClient:
                                f"not {tool_name!r}")
         return out.get("result") if isinstance(out, dict) else out
 
-    async def federated_forward(self, target_node: str, task: dict, client_jwt: str, *,
+    async def federated_forward(self, target_node: str, task: dict, client_jwt: Optional[str] = None, *,
                                 node_id: str = "", hmac_secret: Optional[str] = None,
-                                private_key_pem: Any = None) -> Any:
+                                private_key_pem: Any = None, context: Any = None,
+                                scope: Optional[dict] = None, ttl: Optional[float] = None) -> Any:
         """Sender side of A2A federation: forward a client-authorized ``task`` to a
         downstream federation node over this connection. Runs the ECDH key
-        exchange, signs a forwarding proof (PS256 when a private key is given,
-        else HMAC), GCM-encrypts the request, and invokes ``federated_forward`` on
-        the peer. Returns the peer's result."""
+        exchange, signs a delegation link and a forwarding proof (PS256 when a
+        private key is given, else HMAC), GCM-encrypts the request, and invokes
+        ``federated_forward`` on the peer. Returns the peer's result.
+
+        ``scope`` narrows what the peer may do ({"permissions": [...], "tools": [...]}),
+        ``ttl`` shortens how long; pass the ``context`` a forwarded request arrived with
+        (``metadata["delegation_context"]`` in a federation dispatch) to delegate further."""
         try:
             from smcp_federation import forward_request
         except ImportError:  # pragma: no cover - repo-root import layout
@@ -286,7 +291,8 @@ class SMCPClient:
 
         me = node_id or self.config.node_id or "rixi"
         return await forward_request(self.invoke_tool, me, target_node, task, client_jwt,
-                                     hmac_secret=hmac_secret, private_key_pem=private_key_pem)
+                                     hmac_secret=hmac_secret, private_key_pem=private_key_pem,
+                                     context=context, scope=scope, ttl=ttl)
 
     async def disconnect(self) -> None:
         if self._ws is not None:
@@ -323,6 +329,7 @@ class SMCPToolServer:
                  federation_issuer_pem: Any = None,
                  federation_peer_keys: Optional[Dict[str, Any]] = None,
                  federation_strict: bool = False,
+                 federation_require_chain: bool = False,
                  federation_dispatch: Optional[Callable[[dict, Optional[str], dict], Any]] = None) -> None:
         if not HAS_SMCP:
             raise RuntimeError("smcp server requires websockets + cryptography")
@@ -373,6 +380,7 @@ class SMCPToolServer:
         self._fed_peer_keys = federation_peer_keys or {}
         self._fed_strict = federation_strict
         self._fed_dispatch = federation_dispatch
+        self._fed_require_chain = federation_require_chain
 
     def _new_fed_receiver(self):
         """Build fresh per-connection federation state (ECDH sessions + nonce
@@ -388,6 +396,7 @@ class SMCPToolServer:
             strict_asymmetric=self._fed_strict,
             dispatch=self._fed_dispatch,
             seen_nonces=self._fed_nonces,       # one proof, once — on whichever connection
+            require_delegation_chain=self._fed_require_chain,
         )
         for nid, pem in self._fed_peer_keys.items():
             receiver.register_peer_public_key(nid, pem)

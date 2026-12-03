@@ -102,6 +102,14 @@ forward-secret P-256 ECDH, AES-256-GCM (session-id AAD), and RS256 client tokens
 [`smcp_federation.py`](smcp_federation.py), verified against the shared cross-language conformance
 vectors. The handshake also negotiates the protocol version by MAJOR component.
 
+Every forwarded request carries a **delegation chain** (SMCP spec §6): one signed link per hop,
+each able only to narrow permissions, tools, the remaining hop budget and the lifetime. The
+receiver verifies the whole chain and runs the task inside the narrowed scope (`task:<type>` and
+any named `tool`); a federation dispatch gets it as `metadata["delegation"]` and can delegate a
+sub-task further with `federated_forward(..., context=metadata["delegation_context"],
+scope=...)`. `federation_require_chain=True` refuses peers that forward without a chain; client
+tokens can bound chains with `max_delegation_depth`, `tools` and `origin_node`.
+
 ## Configuration
 
 `agent_config.example.yaml` is the in-place template (the default for `start_agent.py` and what
