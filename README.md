@@ -77,7 +77,7 @@ Details and a hardening checklist are in [SECURITY.md](SECURITY.md).
 cd server && pixi install && pixi run python rixi_server.py --port 9000
 
 # terminal 2: install the client and run the bundled example on that server
-pip install "git+https://github.com/KellerKev/rixi@v0.17.7"   # not yet on PyPI
+pip install "git+https://github.com/KellerKev/rixi@v0.17.8"   # not yet on PyPI
 rixi run --server http://127.0.0.1:9000 --task hello examples/hello
 ```
 
