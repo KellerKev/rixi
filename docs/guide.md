@@ -51,19 +51,9 @@ output are AES-256-GCM-sealed as well, under a key negotiated right after boot. 
 the provider's usual env vars (`HCLOUD_TOKEN`, `SCW_SECRET_KEY` + `SCW_DEFAULT_PROJECT_ID`, …); see
 `rixi up --help`. Requires rixi 0.2.8+.
 
-**No cloud account?** `--provider eutonomous` gets the box from the hosted service on EU-only
-machines, paid from a prepaid wallet: create an API key at
-[rixi.eutonomous.eu/keys](https://rixi.eutonomous.eu/keys), `export RIXI_API_KEY=rxk_…`, then
-`rixi up --provider eutonomous --size cpu-s` (also `cpu-l`, `gpu-l4`, `gpu-l40s`; `--ttl` hours).
-The key only launches, tokens and shuts down boxes; the box itself is reached directly over TLS
-with a token for that box alone. Everything below works the same on it. Requires rixi 0.4.0+.
-
-**Models from inside the box — your call.** `--model-access governed` routes the box's model
-calls through Eutonomous and the Malgra policy engine (policy, PII rules, signed audit) with a
-token that only works for that box; your Eutonomous key never enters it. `--model-access direct
---model-url https://…/v1 --model-key …` puts nothing in between: the box calls your own endpoint
-with your own key. Either way `OPENAI_BASE_URL` / `OPENAI_API_KEY` are set for every command.
-Requires rixi 0.6.0+.
+**Models from inside the box.** `--model-access direct --model-url https://…/v1 --model-key …`
+gives the box your own model endpoint and key; `OPENAI_BASE_URL` / `OPENAI_API_KEY` are then set
+for every command. Requires rixi 0.6.0+.
 
 **Seal it.** `--egress block` (or `--egress allowlist --egress-allow 203.0.113.0/24,198.51.100.7:443`)
 closes the box down once it is ready, in its own cloud firewall — outside the box, where nothing
@@ -99,48 +89,23 @@ The same from Python: `Client.start()`, `spawn()`, `tasks()`, `attach()`, `send_
 `restart()`, `redeploy()`, `kill()`, `output()` — and on a sandbox, `sb.spawn()` /
 `sb.follow(id)`. Requires rixi 0.7.0+.
 
-**Say what you need.** Instead of a size, `rixi up --provider eutonomous --gpu-ram 40` (or `--ram`,
-`--vcpu`, `--gpu L4|L40S|any`) gets the cheapest box that has it among the types your account
-may use; the gateway's `require` does the same for self-hosters. Requires rixi 0.11.0+.
-
-**Keep your work: volumes and stop/start (hosted).** `rixi volumes create data --size 50` makes
-a disk that outlives boxes; `rixi up --provider eutonomous --volume <id>` mounts it at
-`/workspace/data/data`, and the next box can attach it again. `rixi stop` powers a box off with
-its disk, files and name kept (compute stops billing, the disk is billed per GB) and `rixi start`
-brings it back; `--on-idle stop` makes an idle box stop instead of going away. From Python:
-`Sandbox.create(volumes=[…], on_idle="stop")`, `sb.stop()`, `sb.resume()`. Requires rixi 0.10.0+.
-
-**S3 buckets (hosted).** `rixi buckets create results` and `rixi s3-keys create laptop` give you
-an S3 endpoint for results, artifacts and datasets, usable with aws-cli, boto3 or s3fs and billed
-per GB stored and downloaded. `rixi up --provider eutonomous --storage` (or
-`--storage-bucket results`, `--storage-read-only`) gives the box its own key — it dies with the
-box — and sets `AWS_ENDPOINT_URL_S3` and friends, so Metaflow's S3 datastore works on the box
-as is. Keys can be limited to some buckets and to reading; nothing can be made public. Self-hosters
-get the same from the gateway's S3 proxy. Requires rixi 0.12.0+.
+**Say what you need.** Instead of a size, the gateway's `require` (RAM, vCPUs, GPU type or GPU
+memory) picks the cheapest box type that has it. Requires rixi 0.11.0+.
 
 **A terminal on the box.** `rixi shell` opens an interactive login shell in the workspace (a PTY
-over a WebSocket; window resizes follow, the exit code passes through). On hosted boxes the
-portal's box page has the same terminal in the browser, connected to the box directly. Requires
-rixi 0.9.0+.
-
-**Preview URLs.** `rixi preview 8000` serves port 8000 of a hosted box at
-`https://8000.b-<id>.run.eutonomous.eu/` with its own certificate, issued on the box. It is
-private by default: the printed link carries a token, and opening it once sets a cookie for that
-host. `--public` lets anyone with the URL in, and `--close` ends it. Ports that were not opened,
-the box's own API among them, never answer. From Python: `sb.preview(8000)`. Requires rixi 0.8.0+.
+over a WebSocket; window resizes follow, the exit code passes through). Requires rixi 0.9.0+.
 
 **Boxes as tools for your agent (MCP).** `rixi mcp` serves boxes over the Model Context
 Protocol: an agent can create a box, run commands and background processes on it, move files,
 ship a Pixi project, and destroy the box. It runs on your machine and talks to the boxes directly,
-so command output and files never pass through a hosted service. In Claude Code, Cursor or any MCP
-client:
+so command output and files never pass through a third party. In Claude Code, Cursor or any MCP
+client, with the provider and its credentials in the environment:
 
 ```json
-{"mcpServers": {"rixi": {"command": "rixi", "args": ["mcp"], "env": {"RIXI_API_KEY": "rxk_…"}}}}
+{"mcpServers": {"rixi": {"command": "rixi", "args": ["mcp"], "env": {"RIXI_MCP_PROVIDER": "hetzner", "HCLOUD_TOKEN": "…"}}}}
 ```
 
-Hosted boxes made this way shut down after `ttl_hours` (default 2); set `RIXI_MCP_PROVIDER` to
-use your own cloud account instead. Requires rixi 0.8.0+.
+Requires rixi 0.8.0+.
 
 `rixi run`, `rixi stream`, and the Python SDK work with these boxes directly (and so does any example
 that uses them — drop `--server` and the profile is used). Offline bundling and the MCP
