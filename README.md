@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/pixi-native-yellow.svg" alt="Pixi-native">
 </p>
 
-<p align="center"><b>Run any project on a remote machine as if it were local — your code, your exact environment, and all. Securely. Even air-gapped. Even behind a firewall.</b></p>
+<p align="center"><b>Your code is on your laptop. The GPU, the data or the locked-down network is somewhere else. RIXI runs your project there as if it were local: your exact environment, securely, even air-gapped, even behind a firewall.</b></p>
 
 You have a laptop and a beefy box somewhere — a cloud GPU, an on-prem server, an air-gapped
 cluster. Getting your work to run *there* usually means Dockerfiles, image registries, `rsync`,
@@ -26,7 +26,7 @@ environment you tested, with nothing to reproduce and no inbound ports to open.
 
 ```bash
 # Not on PyPI yet — install the pinned release straight from git:
-pip install "git+https://github.com/KellerKev/rixi@v0.11.0"
+pip install "git+https://github.com/KellerKev/rixi@v0.17.7"
 ```
 
 ```python
@@ -223,7 +223,7 @@ DAG orchestrator; pair it with your scheduler of choice.
 
 ## See it work
 
-Real command sequences. Simple runs use the lightweight **`rixi`** CLI (`pip install "git+https://github.com/KellerKev/rixi@v0.11.0"` — not on PyPI yet).
+Real command sequences. Simple runs use the lightweight **`rixi`** CLI (`pip install "git+https://github.com/KellerKev/rixi@v0.17.7"` — not on PyPI yet).
 Advanced lifecycle features — offline bundling, attach-history, the interactive redeploy menu —
 use the **full client** in [`clients/`](clients/), shown here as `rixi-client`:
 
@@ -453,7 +453,7 @@ to it:
 cd server && pixi install && pixi run python rixi_server.py --port 9000
 
 # terminal 2 — ship examples/hello to it
-pip install "git+https://github.com/KellerKev/rixi@v0.11.0"   # not on PyPI yet
+pip install "git+https://github.com/KellerKev/rixi@v0.17.7"   # not on PyPI yet
 rixi run --server http://127.0.0.1:9000 --task hello examples/hello
 ```
 
