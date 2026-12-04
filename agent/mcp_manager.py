@@ -33,6 +33,8 @@ class MCPServerConfig:
     url: Optional[str] = None          # ws://host:port for smcp
     api_key: str = ""                  # smcp auth
     secret_key: str = ""               # smcp Fernet/HMAC shared secret
+    server_key: str = ""               # SMCP 4.0: the server's key (hex); set = 4.0 only
+    identity_key: str = ""             # SMCP 4.0: our own key file, which the server may register
 
     @classmethod
     def from_dict(cls, config_dict: Dict[str, Any]) -> 'MCPServerConfig':
@@ -49,6 +51,8 @@ class MCPServerConfig:
             url=config_dict.get('url'),
             api_key=config_dict.get('api_key', ''),
             secret_key=config_dict.get('secret_key', ''),
+            server_key=config_dict.get('server_key', ''),
+            identity_key=config_dict.get('identity_key', ''),
         )
 
 @dataclass
@@ -234,6 +238,8 @@ class MCPManager:
         cfg.server_url = instance.config.url or ""
         cfg.api_key = instance.config.api_key
         cfg.secret_key = instance.config.secret_key
+        cfg.server_key = instance.config.server_key
+        cfg.identity_key = instance.config.identity_key
         cfg.node_id = "rixi"
         client = SMCPClient(cfg)
         try:

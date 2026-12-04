@@ -65,6 +65,9 @@ async def _run(server: SMCPToolServer, host: str, port: int, tls=None):
     await server.serve(host, port, ssl=tls)
     print(f"🔐 rixi SMCP server on {'wss' if tls else 'ws'}://{host}:{port} — "
           f"tools: {list(server.tools)}")
+    if server.identity is not None:
+        from smcp_v4 import public_hex
+        print(f"   SMCP 4.0{' only' if server.v4_only else ' + 3'}; server key {public_hex(server.identity)}")
     await asyncio.Future()  # run forever
 
 
@@ -90,10 +93,27 @@ def main():
     ap.add_argument("--tls-key", default=os.getenv("RIXI_SMCP_TLS_KEY"),
                     help="the private key for --tls-cert (PEM file)")
     ap.add_argument("--search-api-key", default="", help="API key for the web_search tool")
+    ap.add_argument("--identity-key", default=os.getenv("RIXI_SMCP_IDENTITY_KEY", ""),
+                    help="SMCP 4.0: this node's Ed25519 key file, made on first use (or "
+                         "RIXI_SMCP_IDENTITY_KEY); clients pin its public key")
+    ap.add_argument("--v4-only", action="store_true",
+                    default=os.getenv("RIXI_SMCP_V4_ONLY", "").lower() in ("1", "true", "yes"),
+                    help="serve SMCP 4.0 only (then no --secret-key is needed)")
+    ap.add_argument("--client-key", action="append", default=[], metavar="AGENT=HEX",
+                    help="SMCP 4.0: an agent that must prove this key (repeatable); with no api_key "
+                         "the key alone signs it in")
+    ap.add_argument("--require-client-key", action="store_true",
+                    help="SMCP 4.0: refuse clients that prove no key")
     args = ap.parse_args()
 
-    if not args.secret_key:
-        ap.error("a --secret-key (or RIXI_SMCP_SECRET) is required")
+    if not args.secret_key and not args.v4_only:
+        ap.error("a --secret-key (or RIXI_SMCP_SECRET) is required, or --v4-only with --identity-key")
+    client_keys = {}
+    for item in args.client_key:
+        agent, _, key = item.partition("=")
+        if not agent or len(key) != 64:
+            ap.error(f"--client-key wants AGENT=<64 hex>, got {item!r}")
+        client_keys.setdefault(agent, []).append(key.lower())
 
     host, port = _parse_bind(args.bind)
     registry = build_tool_registry(args.root, args.search_api_key)
@@ -105,6 +125,10 @@ def main():
             api_key=args.api_key,
             node_id=args.node_id,
             allow_open=args.allow_open,
+            identity_key=args.identity_key,
+            v4_only=args.v4_only,
+            client_keys=client_keys,
+            require_client_key=args.require_client_key,
         )
     except RuntimeError as exc:
         ap.error(str(exc))

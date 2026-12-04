@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import secrets
 import time
 import uuid
@@ -36,6 +37,14 @@ try:
     HAS_SMCP = True
 except Exception:  # pragma: no cover - optional dependency
     HAS_SMCP = False
+
+try:
+    try:
+        import smcp_v4 as _v4      # SMCP 4.0: the SMCP reference module, unchanged
+    except ImportError:            # pragma: no cover - repo-root import layout
+        from agent import smcp_v4 as _v4
+except Exception:  # pragma: no cover - cryptography missing (HAS_SMCP is False then too)
+    _v4 = None
 
 try:
     import jwt as _jwt  # PyJWT, server-side only
@@ -179,6 +188,11 @@ class SMCPConfig:
         self.node_id: str = ""
         self.mode: str = ""
         self.ca_cert: str = ""      # for a wss:// server: trust this CA/certificate (PEM file)
+        # SMCP 4.0: the server's identity key (hex); set, the client speaks 4.0 only and accepts
+        # no other key. identity_key is this client's own key file (made on first use), which a
+        # server can register.
+        self.server_key: str = ""
+        self.identity_key: str = ""
 
 
 class SMCPClient:
@@ -192,6 +206,48 @@ class SMCPClient:
         self._fernet = None
         self._mac_key = b""
         self._seen = _Seen()
+        self._session = None        # SMCP 4.0 session
+        self._hs = None
+
+    async def _rt4(self, mtype: str, payload: dict) -> tuple:
+        """SMCP 4.0: seal, send, open the answer in its place: (type, payload)."""
+        if self._session.send_seq == 0:
+            payload = dict(payload, **self._hs.proof(self._session))
+        sent = self._session.wrap(mtype, payload)
+        await self._ws.send(json.dumps(sent))
+        resp = json.loads(await self._ws.recv())
+        if isinstance(resp, dict) and resp.get("encrypted") is False:
+            err = (resp.get("payload") or {}).get("error") if isinstance(resp.get("payload"), dict) else None
+            raise RuntimeError(f"smcp: the server refused the message: {err}")
+        try:
+            _, rtype, out = self._session.unwrap(resp)
+        except _v4.V4Error as e:
+            raise RuntimeError(f"smcp: server reply refused: {e}") from e
+        if out.get("request_id") not in (None, "", sent["id"]):
+            raise RuntimeError("smcp: the reply answers another request")
+        return rtype, out
+
+    async def _connect_v4(self, url: str, tls: dict) -> None:
+        ident = getattr(self.config, "identity_key", "")
+        hs = _v4.ClientHandshake(self.config.node_id or "rixi",
+                                 identity=_v4.load_or_create_identity(os.path.expanduser(ident)) if ident else None)
+        self._ws = await websockets.connect(url, **tls)
+        await self._ws.send(json.dumps(_v4.plain_envelope("handshake", hs.hello())))
+        reply = json.loads(await self._ws.recv())
+        if not isinstance(reply, dict) or reply.get("type") != "handshake":
+            err = (reply.get("payload") or {}).get("error") if isinstance(reply, dict) and isinstance(reply.get("payload"), dict) else reply
+            raise RuntimeError(f"smcp: the server did not accept SMCP 4.0: {err}")
+        try:
+            self._session = hs.finish(reply.get("payload") or {}, pinned_server_keys=[self.config.server_key])
+        except _v4.V4Error as e:
+            raise RuntimeError(f"smcp: {e}") from e
+        self._hs = hs
+        rtype, auth = await self._rt4("auth", {"api_key": self.config.api_key} if self.config.api_key else {})
+        if rtype != "auth" or auth.get("status") != "success":
+            raise RuntimeError(f"smcp auth failed: {auth.get('error') or auth}")
+        self._token = auth.get("token")
+        _, caps = await self._rt4("capability_discovery", {"token": self._token})
+        self.capabilities = caps.get("capabilities", {}) if isinstance(caps, dict) else {}
 
     async def _rt(self, msg: dict, expect: Optional[str] = None) -> dict:
         await self._ws.send(json.dumps(msg))
@@ -219,19 +275,20 @@ class SMCPClient:
         if not HAS_SMCP:
             raise RuntimeError("smcp client requires websockets + cryptography")
         secret = self.config.secret_key
-        if not secret:
-            raise RuntimeError("smcp requires secret_key (the protocol encrypts after handshake)")
         url = self.config.server_url
         if not url:
             raise RuntimeError("smcp requires a server url (ws://…)")
-        self._fernet, self._mac_key = _derive_keys(secret, getattr(self.config, "kdf_salt", ""))
-        f, mk = self._fernet, lambda t, p, e: _envelope(self._mac_key, self._fernet, t, p, e)
-
         tls = {}
         ca = getattr(self.config, "ca_cert", "")
         if url.startswith("wss://") and ca:
             import ssl
             tls = {"ssl": ssl.create_default_context(cafile=ca)}
+        if getattr(self.config, "server_key", ""):
+            return await self._connect_v4(url, tls)        # a pinned server key: 4.0 only
+        if not secret:
+            raise RuntimeError("smcp requires secret_key (version 3), or server_key (SMCP 4.0)")
+        self._fernet, self._mac_key = _derive_keys(secret, getattr(self.config, "kdf_salt", ""))
+        f, mk = self._fernet, lambda t, p, e: _envelope(self._mac_key, self._fernet, t, p, e)
         self._ws = await websockets.connect(url, **tls)
 
         # malgra's v3 server requires a non-empty handshake nonce (mutual-auth challenge it echoes back).
@@ -257,6 +314,12 @@ class SMCPClient:
     async def invoke_tool(self, tool_name: str, **params) -> Any:
         if self._ws is None:
             raise RuntimeError("smcp client not connected")
+        if self._session is not None:
+            rtype, out = await self._rt4("tool_invoke", {"token": self._token, "tool_name": tool_name,
+                                                          "parameters": params})
+            if rtype == "error":
+                raise RuntimeError(f"smcp tool error: {out.get('error')}")
+            return out.get("result")
         msg = _envelope(self._mac_key, self._fernet, "tool_invoke",
                         {"token": self._token, "tool_name": tool_name, "parameters": params}, True)
         resp = await self._rt(msg, expect="tool_response")
@@ -330,13 +393,23 @@ class SMCPToolServer:
                  federation_peer_keys: Optional[Dict[str, Any]] = None,
                  federation_strict: bool = False,
                  federation_require_chain: bool = False,
-                 federation_dispatch: Optional[Callable[[dict, Optional[str], dict], Any]] = None) -> None:
+                 federation_dispatch: Optional[Callable[[dict, Optional[str], dict], Any]] = None,
+                 identity_key: str = "",
+                 client_keys: Optional[Dict[str, Any]] = None,
+                 require_client_key: bool = False,
+                 v4_only: bool = False) -> None:
         if not HAS_SMCP:
             raise RuntimeError("smcp server requires websockets + cryptography")
         if not HAS_JWT:
             raise RuntimeError("smcp server requires pyjwt")
-        if not secret_key:
-            raise RuntimeError("smcp server requires a secret_key")
+        # SMCP 4.0 (identity_key: this node's Ed25519 key file, made on first use) is answered next
+        # to version 3; v4_only refuses version 3 and then needs no secret_key.
+        if v4_only and not identity_key:
+            raise RuntimeError("an SMCP 4.0-only server needs an identity_key")
+        if not secret_key and not v4_only:
+            raise RuntimeError("smcp server requires a secret_key (or identity_key with v4_only)")
+        if v4_only and not secret_key:
+            secret_key = secrets.token_urlsafe(32)      # version 3 keys nobody knows
         # The JWT signing key must be INDEPENDENT of the channel secret: every
         # client holds secret_key to use the channel, so deriving the signing
         # key from it would let any client forge a session token and bypass the
@@ -358,6 +431,13 @@ class SMCPToolServer:
         self.default_agent = default_agent
         self.allow_open = allow_open
         self._fernet, self._mac_key = _derive_keys(secret_key, kdf_salt)
+        self.identity = _v4.load_or_create_identity(os.path.expanduser(identity_key)) if identity_key else None
+        self.v4_only = v4_only
+        # {agent_id: [keys]}: that agent must prove one of its keys; a client proving a listed
+        # key with no api_key is that agent
+        self.client_keys = {a: [str(k).lower() for k in (ks if isinstance(ks, (list, tuple)) else [ks])]
+                            for a, ks in (client_keys or {}).items()}
+        self.require_client_key = require_client_key
 
         # A2A federation (off by default). When enabled, the server accepts
         # federated_key_exchange / federated_forward (invoked as tool_invoke per
@@ -493,10 +573,20 @@ class SMCPToolServer:
                 "client_nonce": str(inner.get("nonce", "")),
             }, encrypt=False)
 
+        return await self._dispatch(mtype, inner, rid, fed, reply, error)
+
+    async def _dispatch(self, mtype, inner: dict, rid: str, fed, reply, error, *, conn_key=None, v4=False):
+        """The handlers both versions share. `reply`/`error` build the answer for the version."""
         if mtype == "auth":
-            agent = self._resolve_agent(str(inner.get("api_key", "")))
+            provided = str(inner.get("api_key", ""))
+            if v4 and not provided and conn_key:
+                agent = next((a for a, ks in self.client_keys.items() if conn_key in ks), None)
+            else:
+                agent = self._resolve_agent(provided)
             if agent is None:
                 return error("Authentication failed")
+            if agent in self.client_keys and not (v4 and conn_key in self.client_keys[agent]):
+                return error("this agent must prove its registered key (SMCP 4.0)")
             return reply("auth", {"status": "success",
                                         "token": self._issue_token(agent),
                                         "expires_in": 3600})
@@ -544,15 +634,60 @@ class SMCPToolServer:
     async def _conn_handler(self, ws):
         # Per-connection federation state (ECDH sessions + proof-nonce cache).
         fed = self._new_fed_receiver() if self.federation_enabled else None
+        session = None                     # SMCP 4.0, once the client asked for it
         async for raw in ws:
             try:
                 msg = json.loads(raw)
             except Exception:
                 await ws.send(json.dumps(self._error("invalid json")))
                 continue
+            if session is not None:
+                resp = await self._handle_v4(session, msg, fed)
+                if resp is None:           # refused: the session lost its place
+                    await ws.close(code=1008, reason="SMCP 4.0 message refused")
+                    return
+                await ws.send(json.dumps(resp[0]))
+                if resp[1]:
+                    await ws.close(code=1008, reason="SMCP 4.0 message refused")
+                    return
+                continue
+            if _v4 is not None and _v4.is_v4_hello(msg):
+                if self.identity is None:
+                    await ws.send(json.dumps(_v4.plain_envelope("error", {"error": "This node does not speak SMCP 4.0"})))
+                    continue
+                try:
+                    answer, session = _v4.server_answer(self.identity, self.node_id, msg.get("payload"))
+                except _v4.V4Error as e:
+                    await ws.send(json.dumps(_v4.plain_envelope("error", {"error": f"Handshake refused: {e}"})))
+                    continue
+                answer["request_id"] = str(msg.get("id") or "")
+                await ws.send(json.dumps(_v4.plain_envelope("handshake", answer)))
+                continue
+            if self.v4_only:
+                await ws.send(json.dumps(_v4.plain_envelope("error", {"error": "This node requires SMCP 4.0"})))
+                await ws.close(code=1008, reason="SMCP 4.0 required")
+                return
             resp = await self.handle_message(msg, fed=fed)
             if resp is not None:
                 await ws.send(json.dumps(resp))
+
+    async def _handle_v4(self, session, msg: dict, fed):
+        """One SMCP 4.0 message: (envelope to send, close afterwards)."""
+        try:
+            rid, mtype, inner = session.unwrap(msg)
+            inner = session.verify_client(inner, require=self.require_client_key)
+        except _v4.V4Error as e:
+            return _v4.plain_envelope("error", {"error": str(e)}), True
+        if mtype == "handshake":
+            return session.wrap("error", {"error": "Handshake already complete", "request_id": rid}), False
+
+        def reply(t: str, payload: dict, encrypt: bool = True):
+            return session.wrap(t, {**payload, "request_id": rid})
+
+        def error(detail: str):
+            return session.wrap("error", {"error": detail, "request_id": rid})
+
+        return await self._dispatch(mtype, inner, rid, fed, reply, error, conn_key=session.client_key, v4=True), False
 
     async def serve(self, host: str = "127.0.0.1", port: int = 8770, ssl=None):
         """Start the WebSocket server (returns the server object; caller awaits it). With an

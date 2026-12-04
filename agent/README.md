@@ -90,6 +90,25 @@ RIXI_SMCP_SECRET=my_secret_key_2024 RIXI_SMCP_API_KEY=demo_key_123 \
   pixi run smcp-serve -- --bind 127.0.0.1:8770 --root /workspace
 ```
 
+**SMCP 4.0** (SMCP protocol §10) replaces the shared secret with keys of each party's own: the server
+signs the handshake with its identity key, each session gets its own keys from an X25519 exchange, and
+every message is bound to its place. Version 3 stays available next to it.
+
+```bash
+# server: answers 4.0 (and 3, unless --v4-only); prints its key for clients to pin
+pixi run smcp-serve -- --identity-key ~/.rixi/smcp_identity.key --v4-only \
+  --client-key my-agent=<the agent's key, hex>          # this key alone signs my-agent in
+```
+
+```yaml
+    - name: "tools"
+      transport: "smcp"
+      url: "wss://tools.example:8770"
+      server_key: "<the server's key, hex>"          # set: SMCP 4.0 only, no other key accepted
+      identity_key: "~/.rixi/smcp_client.key"         # optional: our own key, which the server may register
+      api_key: "…"                                     # optional with a registered key
+```
+
 See [`smcp_config.example.toml`](smcp_config.example.toml) for the server config, and
 [`../examples/agent-demos/smcp_probe.py`](../examples/agent-demos/smcp_probe.py) for a
 handshake→auth→discover→invoke connectivity probe.
