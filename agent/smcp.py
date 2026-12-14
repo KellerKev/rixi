@@ -337,7 +337,9 @@ class SMCPClient:
     async def federated_forward(self, target_node: str, task: dict, client_jwt: Optional[str] = None, *,
                                 node_id: str = "", hmac_secret: Optional[str] = None,
                                 private_key_pem: Any = None, context: Any = None,
-                                scope: Optional[dict] = None, ttl: Optional[float] = None) -> Any:
+                                scope: Optional[dict] = None, ttl: Optional[float] = None,
+                                inbox: Any = None, reply_until: Optional[float] = None,
+                                reply_modes=("pull",)) -> Any:
         """Sender side of A2A federation: forward a client-authorized ``task`` to a
         downstream federation node over this connection. Runs the ECDH key
         exchange, signs a delegation link and a forwarding proof (PS256 when a
@@ -346,7 +348,10 @@ class SMCPClient:
 
         ``scope`` narrows what the peer may do ({"permissions": [...], "tools": [...]}),
         ``ttl`` shortens how long; pass the ``context`` a forwarded request arrived with
-        (``metadata["delegation_context"]`` in a federation dispatch) to delegate further."""
+        (``metadata["delegation_context"]`` in a federation dispatch) to delegate further.
+
+        With an ``inbox`` (a ``ResultInbox``, e.g. the local server's ``federation_results``) the
+        request asks for results (§9): fetch them with :meth:`federated_poll_results`."""
         try:
             from smcp_federation import forward_request
         except ImportError:  # pragma: no cover - repo-root import layout
@@ -355,7 +360,28 @@ class SMCPClient:
         me = node_id or self.config.node_id or "rixi"
         return await forward_request(self.invoke_tool, me, target_node, task, client_jwt,
                                      hmac_secret=hmac_secret, private_key_pem=private_key_pem,
-                                     context=context, scope=scope, ttl=ttl)
+                                     context=context, scope=scope, ttl=ttl, inbox=inbox,
+                                     reply_until=reply_until, reply_modes=reply_modes)
+
+    async def federated_poll_results(self, target_node: str, ticket: str, inbox: Any, *,
+                                     node_id: str = "", wait: float = 0.0) -> list:
+        """Fetch the results of a task forwarded to ``target_node`` (this connection's peer) with
+        a reply ticket (§9); returns the new, checked ones."""
+        try:
+            from smcp_federation import poll_results
+        except ImportError:  # pragma: no cover - repo-root import layout
+            from agent.smcp_federation import poll_results
+        me = node_id or self.config.node_id or "rixi"
+        return await poll_results(self.invoke_tool, me, target_node, ticket, inbox, wait=wait)
+
+    async def federated_push_results(self, outbox: Any, ticket: str, *, node_id: str = "") -> Optional[int]:
+        """Push a ticket's results to the node that sent the task (this connection's peer) (§9)."""
+        try:
+            from smcp_federation import push_results
+        except ImportError:  # pragma: no cover - repo-root import layout
+            from agent.smcp_federation import push_results
+        me = node_id or self.config.node_id or "rixi"
+        return await push_results(self.invoke_tool, me, outbox, ticket)
 
     async def disconnect(self) -> None:
         if self._ws is not None:
@@ -394,6 +420,8 @@ class SMCPToolServer:
                  federation_strict: bool = False,
                  federation_require_chain: bool = False,
                  federation_dispatch: Optional[Callable[[dict, Optional[str], dict], Any]] = None,
+                 federation_proof_key_pem: Any = None,
+                 federation_results: Any = None,
                  identity_key: str = "",
                  client_keys: Optional[Dict[str, Any]] = None,
                  require_client_key: bool = False,
@@ -461,6 +489,32 @@ class SMCPToolServer:
         self._fed_strict = federation_strict
         self._fed_dispatch = federation_dispatch
         self._fed_require_chain = federation_require_chain
+        # §9, shared by every connection: results of tasks forwarded to this node (signed with
+        # the key this node signs its proofs with) and of tasks it forwarded (pushed back here).
+        self.federation_outbox = None
+        self.federation_results = federation_results
+        if federation_enabled:
+            try:
+                from smcp_federation import ProofValidator, ResultInbox, ResultOutbox
+            except ImportError:  # pragma: no cover - repo-root import layout
+                from agent.smcp_federation import ProofValidator, ResultInbox, ResultOutbox
+            self.federation_outbox = ResultOutbox(
+                node_id, hmac_secret=None if federation_proof_key_pem else self._fed_hmac_secret,
+                private_key_pem=federation_proof_key_pem)
+            if self.federation_results is None:
+                validator = ProofValidator(node_id, self._fed_hmac_secret, federation_strict)
+                for nid, pem in self._fed_peer_keys.items():
+                    validator.register_peer_public_key(nid, pem)
+                self.federation_results = ResultInbox(node_id, validator)
+
+    def post_result(self, ticket: str, status: str, *, result: Any = None,
+                    note: Optional[str] = None) -> Optional[dict]:
+        """Report on a forwarded task that came with a reply ticket (§9): ``status`` is one of
+        accepted, running, done, failed, rejected, cancelled, expired. A federation dispatch
+        that sets ``metadata["reply_pending"]`` reports this way as the task goes on."""
+        if self.federation_outbox is None:
+            raise RuntimeError("federation is not enabled on this server")
+        return self.federation_outbox.post(ticket, status, result=result, note=note)
 
     def _new_fed_receiver(self):
         """Build fresh per-connection federation state (ECDH sessions + nonce
@@ -477,6 +531,8 @@ class SMCPToolServer:
             dispatch=self._fed_dispatch,
             seen_nonces=self._fed_nonces,       # one proof, once — on whichever connection
             require_delegation_chain=self._fed_require_chain,
+            outbox=self.federation_outbox,
+            inbox=self.federation_results,
         )
         for nid, pem in self._fed_peer_keys.items():
             receiver.register_peer_public_key(nid, pem)
@@ -492,7 +548,24 @@ class SMCPToolServer:
                 "auth_required": True,
             }
             for name, t in self.tools.items()
+        } | (self._federation_capabilities() if self.federation_enabled else {})
+
+    @staticmethod
+    def _federation_capabilities() -> Dict[str, Any]:
+        """The federation verbs this node answers (a sender learns from federated_result_poll
+        being listed that it may ask for results, A2A spec §9.1)."""
+        verbs = {
+            "federated_key_exchange": "ECDH ephemeral key exchange for forward-secret sessions",
+            "federated_forward": "A token-authorized request forwarded by another node",
+            "federated_result_poll": "Results of a task forwarded to this node, for the node that sent it (§9)",
+            "federated_result": "Results pushed back by a node this one forwarded a task to (§9)",
         }
+        return {name: {"name": name, "description": d, "auth_required": True,
+                       "parameters": ({"peer_node": {"type": "string"}, "peer_pub_hex": {"type": "string"}}
+                                      if name == "federated_key_exchange" else
+                                      {"from_node": {"type": "string"},
+                                       "encrypted_request": {"type": "object"}})}
+                for name, d in verbs.items()}
 
     def _resolve_agent(self, provided: str) -> Optional[str]:
         # Open dev mode only when explicitly enabled and no keys are configured.
@@ -604,15 +677,20 @@ class SMCPToolServer:
 
             # A2A federation verbs (invoked as tool_invoke per the SMCP A2A spec),
             # handled before normal tool dispatch when federation is enabled.
-            if name in ("federated_key_exchange", "federated_forward"):
+            if name in ("federated_key_exchange", "federated_forward",
+                        "federated_result_poll", "federated_result"):
                 if not self.federation_enabled or fed is None:
                     return error("federation not enabled on this node")
                 p = params if isinstance(params, dict) else {}
                 try:
                     if name == "federated_key_exchange":
                         result = fed.key_exchange(p)
-                    else:
+                    elif name == "federated_forward":
                         result = fed.forward(p)
+                    elif name == "federated_result_poll":
+                        result = await fed.result_poll_async(p)
+                    else:
+                        result = fed.result_push(p)
                     return reply("tool_response", {"tool_name": name, "result": result, "status": "success"})
                 except Exception as e:  # noqa: BLE001 - report federation failures over the wire
                     return error(f"federation error: {e}")

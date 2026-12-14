@@ -129,6 +129,20 @@ sub-task further with `federated_forward(..., context=metadata["delegation_conte
 scope=...)`. `federation_require_chain=True` refuses peers that forward without a chain; client
 tokens can bound chains with `max_delegation_depth`, `tools` and `origin_node`.
 
+A forwarded task can also report back (SMCP spec §9). `federated_forward(..., inbox=...)` sends a
+**reply ticket**, which the forwarding proof binds through `reply_tip`. The worker answers with
+numbered **result messages** (`accepted`, `running`, `done`, `failed`, …), each signed with the key
+the worker signs its proofs with. A result carries no authority and runs nothing at the sender.
+The sender fetches results with `SMCPClient.federated_poll_results` (`federated_result_poll`, long
+poll of up to 25 s). Alternatively the worker pushes them to the sender's server with
+`federated_push_results` (`federated_result`), which lands them in `server.federation_results`.
+
+On the worker, a task that finishes in the dispatch reports `done` with what the dispatch returned.
+A dispatch that keeps working sets `metadata["reply_pending"] = True` and reports with
+`server.post_result(metadata["reply_ticket"], status, result=...)`. An exception reports `failed`.
+HS256 signatures use `federation_hmac_secret`, never the session-token key. `federation_proof_key_pem`
+signs results with PS256 instead.
+
 ## Configuration
 
 `agent_config.example.yaml` is the in-place template (the default for `start_agent.py` and what
