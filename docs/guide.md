@@ -343,7 +343,7 @@ RIXI includes a native, config-driven **agent engine** ([`agent/`](../agent/)): 
 **YAML workflows** that chain MCP tool calls and route generation to a model served as a remote
 task — no external framework required. It ships **MCP tool servers** (filesystem, web search), runs
 **hybrid** local-tool + remote-generation workflows, and bridges to **CrewAI** and **AutoGen** when
-you'd rather drive those. Tool access travels over MCP, hardened for the network by SMCP (below).
+you'd rather drive those. Tool access travels over MCP, hardened for the network by [SMCP](https://github.com/KellerKev/smcp) (below).
 
 ## Secure by default
 

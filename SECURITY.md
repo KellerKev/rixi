@@ -57,7 +57,7 @@ deployment:
   without a key to verify client JWTs and TLS — or `--dev`, which waives both
   and says so: every holder of the tunnel secret is then the same client. Give the gateway a certificate
   (`--tls-cert/--tls-key`, or a TLS proxy and `--public-ws-url wss://…`) when
-  the network between is not yours; the tunnel and the SMCP server take the
+  the network between is not yours; the tunnel and the [SMCP](https://github.com/KellerKev/smcp) server take the
   same flags. The `dummy` provider runs boxes as processes on the
   gateway's own host and is off unless the gateway listens on loopback.
 - Direct-mode boxes run what the tenant starts as root by default (a throwaway

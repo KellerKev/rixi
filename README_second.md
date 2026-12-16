@@ -280,7 +280,7 @@ Hello from RIXI! Running on Python 3.14.6.
 ## Secure MCP (SMCP)
 
 rixi's agent speaks [MCP](https://modelcontextprotocol.io/) for tool access — and now also
-**SMCP** (Secure MCP), a hardened, network-native variant from the
+**[SMCP](https://github.com/KellerKev/smcp)** (Secure MCP), a hardened, network-native variant from the
 [**smcp** project](https://github.com/KellerKev/smcp). SMCP is added as a **second protocol on the
 same MCP interface**, in **both directions**:
 

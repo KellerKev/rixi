@@ -56,7 +56,7 @@ flowchart LR
 | **Provisioning** | one-command machines on Hetzner, Scaleway or AWS; declarative fleets with on-demand provisioning, automatic teardown, cheapest-match scheduling and spending caps |
 | **Workloads** | training, inference served through OpenAI-, Anthropic- and Ollama-compatible APIs, long-lived services, ephemeral CI runners, a Metaflow `@rixi` compute backend |
 | **Two-way access** | an MCP back-channel through which the remote task can read and write files on the local machine |
-| **Agents** | SMCP-based agent orchestration with delegation chains |
+| **Agents** | agent orchestration over [SMCP](https://github.com/KellerKev/smcp) 4.0, with delegation chains and results back to the sender |
 
 ## Security
 
@@ -99,6 +99,28 @@ print(rixi.run(".", task="train").output)
 | [Examples](examples/README.md) | runnable examples by use case |
 | Components | [server](server/README.md) · [clients](clients/README.md) · [agent](agent/README.md) · [proxy](proxy/README.md) · [inference server](inference-server/README.md) · [tunnel](tunnel/README.md) · [gateway](gateway/README.md) · [metaflow-rixi](metaflow-rixi/README.md) · [ci-runner](ci-runner/README.md) |
 | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) | how to contribute and report a weakness |
+
+## Projects that work together
+
+Five open projects, one job each: proof, a safe channel, the agent, memory, training. Each works on its own.
+
+```mermaid
+flowchart LR
+    W["Wolfgang<br/>agent"] -- implements --> O["OAA<br/>proof formats"]
+    W -- "tools over" --> S["SMCP<br/>secure channel"]
+    W -- "remembers with" --> Z["Zettelkasten memory<br/>agent memory"]
+    Z -- "served over" --> S
+    R["Rixi<br/>AI and ML training"] -- "agents over" --> S
+    O -- "spec 08 profiles" --> S
+```
+
+| Project | What it does | How it fits |
+|---|---|---|
+| [OAA](https://github.com/KellerKev/OAA) | Open specifications, test vectors and an offline verifier: evidence of what agents and gateways did | The formats the others implement; its spec 08 profiles SMCP |
+| [SMCP](https://github.com/KellerKev/smcp) | Authenticated, encrypted tool calls between agents, tools and other agents | The channel Wolfgang, Zettelkasten memory and Rixi speak |
+| [Wolfgang](https://github.com/KellerKev/wolfgang) | A security- and privacy-first agent harness | OAA's reference agent; remembers with Zettelkasten memory |
+| [Zettelkasten memory](https://github.com/KellerKev/zettelkasten-memory) | Private, linked long-term memory for agents | Wolfgang's graph memory; one memory server for many agents over SMCP |
+| **Rixi** (this repository) | An open platform for AI and ML training | Its agents work together over SMCP 4.0 |
 
 ## Contact and license
 
